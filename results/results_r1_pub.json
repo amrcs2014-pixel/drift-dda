@@ -1,0 +1,213 @@
+{
+ "contamination": {
+  "unsw_rot0.0": {
+   "n_updates": 48,
+   "runs": 10,
+   "by_share": [
+    {
+     "lo": 0,
+     "hi": 0.05,
+     "n": 48,
+     "contam_mean": 0.0,
+     "contam_max": 0.0
+    }
+   ],
+   "contam_mean": 0.0
+  },
+  "unsw_rot0.5": {
+   "n_updates": 15,
+   "runs": 5,
+   "by_share": [
+    {
+     "lo": 0,
+     "hi": 0.05,
+     "n": 15,
+     "contam_mean": 0.0,
+     "contam_max": 0.0
+    }
+   ],
+   "contam_mean": 0.0
+  },
+  "unsw_rot1.0": {
+   "n_updates": 15,
+   "runs": 5,
+   "by_share": [
+    {
+     "lo": 0,
+     "hi": 0.05,
+     "n": 15,
+     "contam_mean": 0.0,
+     "contam_max": 0.0
+    }
+   ],
+   "contam_mean": 0.0
+  },
+  "cic17_rot0.0": {
+   "n_updates": 24,
+   "runs": 10,
+   "by_share": [
+    {
+     "lo": 0,
+     "hi": 0.05,
+     "n": 14,
+     "contam_mean": 0.0,
+     "contam_max": 0.0
+    },
+    {
+     "lo": 0.05,
+     "hi": 0.2,
+     "n": 5,
+     "contam_mean": 0.0,
+     "contam_max": 0.0
+    },
+    {
+     "lo": 0.2,
+     "hi": 0.4,
+     "n": 5,
+     "contam_mean": 0.0,
+     "contam_max": 0.0
+    }
+   ],
+   "contam_mean": 0.0
+  },
+  "cic17_rot0.5": {
+   "n_updates": 31,
+   "runs": 5,
+   "by_share": [
+    {
+     "lo": 0,
+     "hi": 0.05,
+     "n": 11,
+     "contam_mean": 0.0,
+     "contam_max": 0.0
+    },
+    {
+     "lo": 0.05,
+     "hi": 0.2,
+     "n": 3,
+     "contam_mean": 0.0009209527349770822,
+     "contam_max": 0.0013799448022079118
+    },
+    {
+     "lo": 0.2,
+     "hi": 0.4,
+     "n": 3,
+     "contam_mean": 0.20901113377207237,
+     "contam_max": 0.36762402088772844
+    },
+    {
+     "lo": 0.6,
+     "hi": 0.8,
+     "n": 4,
+     "contam_mean": 0.551600465645528,
+     "contam_max": 0.6340227944280287
+    },
+    {
+     "lo": 0.8,
+     "hi": 1.0,
+     "n": 10,
+     "contam_mean": 0.7239717564603465,
+     "contam_max": 0.8928571428571429
+    }
+   ],
+   "contam_mean": 0.32502953828086206
+  },
+  "cic17_rot1.0": {
+   "n_updates": 22,
+   "runs": 5,
+   "by_share": [
+    {
+     "lo": 0,
+     "hi": 0.05,
+     "n": 9,
+     "contam_mean": 0.0,
+     "contam_max": 0.0
+    },
+    {
+     "lo": 0.05,
+     "hi": 0.2,
+     "n": 3,
+     "contam_mean": 0.002299628421591225,
+     "contam_max": 0.002756086357372531
+    },
+    {
+     "lo": 0.4,
+     "hi": 0.6,
+     "n": 5,
+     "contam_mean": 0.6085958127180706,
+     "contam_max": 0.6511299435028248
+    },
+    {
+     "lo": 0.8,
+     "hi": 1.0,
+     "n": 5,
+     "contam_mean": 0.8270253832374751,
+     "contam_max": 0.8352981969486823
+    }
+   ],
+   "contam_mean": 0.3265911302292046
+  }
+ },
+ "poison_gate": {
+  "clean_gated": {
+   "tiers_campaign": [
+    4.3,
+    0.1,
+    0.9
+   ],
+   "tau_growth": 2.128446024546076,
+   "max_sev_campaign": 4.189109832857294,
+   "n": 10
+  },
+  "clean_tier1": {
+   "tiers_campaign": [
+    1.9,
+    0.0,
+    0.0
+   ],
+   "tau_growth": 4.151369295500864,
+   "max_sev_campaign": NaN,
+   "n": 10
+  },
+  "clean_detect": {
+   "tiers_campaign": [
+    0.0,
+    0.0,
+    4.1
+   ],
+   "tau_growth": 1.362530558613497,
+   "max_sev_campaign": NaN,
+   "n": 10
+  },
+  "pois_gated": {
+   "tiers_campaign": [
+    3.7,
+    0.1,
+    0.9
+   ],
+   "tau_growth": 2.1727988723969878,
+   "max_sev_campaign": 4.150816752177836,
+   "n": 10
+  },
+  "pois_tier1": {
+   "tiers_campaign": [
+    2.2,
+    0.0,
+    0.0
+   ],
+   "tau_growth": 4.09302913783146,
+   "max_sev_campaign": NaN,
+   "n": 10
+  },
+  "pois_detect": {
+   "tiers_campaign": [
+    0.0,
+    0.0,
+    6.0
+   ],
+   "tau_growth": 0.9476420147536414,
+   "max_sev_campaign": NaN,
+   "n": 10
+  }
+ }
+}

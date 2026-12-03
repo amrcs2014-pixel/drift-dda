@@ -6,3 +6,4 @@ pyarrow==25.0.1
 scikit-learn==1.6.1
 matplotlib==3.11.2
 torch==2.14.0
+river==0.27.0

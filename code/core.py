@@ -124,14 +124,40 @@ def train_encoder(enc, gen, disc, data, cfg, epochs, device):
     for p in disc.parameters(): p.requires_grad_(True)
     return steps
 
+def train_ae(enc, dec, data, cfg, epochs, device, joint=True):
+    """Second detector family (v7.1): a plain autoencoder (Enc + Gen used as decoder) trained on
+    reconstruction error. joint=True re-fits encoder and decoder (Tier 3); joint=False fine-tunes only the
+    encoder with the decoder frozen (Tier 2), mirroring f-AnoGAN's encoder update."""
+    params = list(enc.parameters()) + (list(dec.parameters()) if joint else [])
+    if not joint:
+        for p in dec.parameters(): p.requires_grad_(False)
+    opt = torch.optim.Adam(params, cfg['lr'])
+    X = torch.tensor(data, device=device)
+    n = X.size(0); bs = min(cfg['batch'], n); steps = 0
+    enc.train(); dec.train()
+    if bs >= 2:
+        for _ in range(epochs):
+            p = torch.randperm(n, device=device)
+            for i in range(0, n - bs + 1, bs):
+                xb = X[p[i:i + bs]]
+                loss = ((xb - dec(enc(xb))) ** 2).mean()
+                opt.zero_grad(); loss.backward(); opt.step(); steps += 1
+    for p in dec.parameters(): p.requires_grad_(True)
+    return steps
+
 @torch.no_grad()
 def anomaly_scores(models, X, cfg, device, chunk=65536):
     enc, gen, disc = models
     enc.eval(); gen.eval(); disc.eval()
+    ae = cfg.get('detector', 'fanogan') == 'ae'
     out = []
     for i in range(0, len(X), chunk):
         xb = torch.tensor(X[i:i + chunk], device=device)
-        rec = gen(enc(xb)); _, fx = disc(xb); _, fr = disc(rec)
+        rec = gen(enc(xb))
+        if ae:
+            out.append(((xb - rec) ** 2).mean(1).cpu().numpy())
+            continue
+        _, fx = disc(xb); _, fr = disc(rec)
         out.append((((xb - rec) ** 2).mean(1) + cfg['alpha'] * ((fx - fr) ** 2).mean(1)).cpu().numpy())
     return np.concatenate(out) if out else np.zeros(0, np.float32)
 
@@ -152,8 +178,11 @@ def configure(cX, cfg, device):
     Xc = prep.transform(cX)
     models = make_models(Xc.shape[1], cfg, device)
     e, g, d = models
-    train_wgan(g, d, Xc, cfg, cfg['wgan_epochs'], device)
-    train_encoder(e, g, d, Xc, cfg, cfg['enc_epochs'], device)
+    if cfg.get('detector', 'fanogan') == 'ae':
+        train_ae(e, g, Xc, cfg, cfg.get('ae_epochs', cfg['wgan_epochs']), device, joint=True)
+    else:
+        train_wgan(g, d, Xc, cfg, cfg['wgan_epochs'], device)
+        train_encoder(e, g, d, Xc, cfg, cfg['enc_epochs'], device)
     sc = anomaly_scores(models, Xc, cfg, device)
     tau = float(np.percentile(sc, cfg['percentile']))
     prep.c0 = tau / max(1e-12, float(np.median(sc)))   # threshold-to-median ratio of the configured model
@@ -436,18 +465,33 @@ def severity_tau(sc, src, dda, cfg, opts):
     return trusted_percentile(sc, src, dda, cfg, opts)
 
 
-def trusted_percentile(sc, src, dda, cfg, opts):
-    """Configured percentile of the current window's scores over the trusted proxy (not known-bad, mostly
-    benign verdict history); falls back to not-known-bad flows, then to the whole window."""
+def trusted_proxy_mask(n, src, dda, cfg, opts):
+    """The trusted proxy P_t: flows whose sources are not known-bad and have a mostly benign verdict history;
+    falls back to not-known-bad flows, then to the whole window (per-source cap applied)."""
     bad = dda.bad_mask(src)
     C = (~bad) & dda.clean_mask(src, opts.get('clean_frac', cfg.get('clean_frac', 0.5)))
-    if C.sum() < max(50, 0.05 * len(sc)):
+    if C.sum() < max(50, 0.05 * n):
         C = ~bad
     if C.sum() < 50:
-        C = np.ones(len(sc), bool)
+        C = np.ones(n, bool)
     if not opts.get('no_cap'):
-        C = source_cap(src, C, _cap_k(cfg, len(sc)))
+        C = source_cap(src, C, _cap_k(cfg, n))
+    return C
+
+
+def trusted_percentile(sc, src, dda, cfg, opts):
+    """Configured percentile of the current window's scores over the trusted proxy."""
+    C = trusted_proxy_mask(len(sc), src, dda, cfg, opts)
     return float(np.percentile(sc[C], cfg['percentile']))
+
+
+def _tpr_at_fpr(y, s, budgets=(0.01, 0.05)):
+    """Recall of Stage-I scores at fixed per-window false-positive budgets (threshold = benign-score quantile);
+    NaN if a class has fewer than 5 flows. Labels are used only for this measurement."""
+    if y.sum() < 5 or (1 - y).sum() < 5:
+        return [float('nan')] * len(budgets)
+    neg = s[y == 0]; pos = s[y == 1]
+    return [float((pos > np.quantile(neg, 1 - b)).mean()) for b in budgets]
 
 
 # ----------------------------------------------------------------------------- streaming loop
@@ -488,6 +532,9 @@ def run_stream(policy, cfg, stream, prep, base_models, base_tau, device, opts=No
     logs = []
     usteps = 0; utime = 0.0
     n_cat = cfg.get('n_cat', 16)
+    xlog = cfg.get('xlog', False)            # v7.1 measurement-only logging (labels used only to measure)
+    wday = getattr(stream, 'window_day', None)
+    day_fp_hosts, day_ben_hosts = {}, {}
     for t in range(stream.n_windows):
         w = stream.window(t)
         Xw = prep.transform(w['X']); yw = w['y']; kind = w['kind']; src = w['src']; dst = w['dst']
@@ -528,7 +575,7 @@ def run_stream(policy, cfg, stream, prep, base_models, base_tau, device, opts=No
             inq = np.fromiter((int(a) in dda.quarantine for a in src), dtype=bool, count=len(src))
             okbuf &= ~inq; qfrac = float(inq.mean())
         buf.add_many(Xw[okbuf][:cfg.get('buf_add_cap', 10 ** 9)])
-        tier = 0; alarm = False; escalated = False; sev = float('nan')
+        tier = 0; alarm = False; escalated = False; sev = float('nan'); verif_now = False
         rebase = cfg.get('rebase', True)
         sev_mode = opts.get('severity', cfg.get('severity', 'score'))
         gated_esc = (policy == 'gated' and cfg.get('escalate', True) and not opts.get('no_escalation')
@@ -547,7 +594,7 @@ def run_stream(policy, cfg, stream, prep, base_models, base_tau, device, opts=No
                     dm.set_reference(warm); ref_old = dm.ref_mean
             elif rebase and verify_left > 0:
                 # post-action verification: collect the rate, then either escalate or re-baseline
-                post.append(arate); verify_left -= 1
+                post.append(arate); verify_left -= 1; verif_now = True
                 if verify_left == 0:
                     if sev_mode == 'score':
                         # does the (updated) model fit trusted traffic at its reference resolution again?
@@ -567,7 +614,13 @@ def run_stream(policy, cfg, stream, prep, base_models, base_tau, device, opts=No
                     if policy in FIXED_TIER:
                         tier = FIXED_TIER[policy]
                     else:  # gated (DRIFT-DDA): cheapest tier expected to suffice
-                        if sev_mode == 'score':
+                        if sev_mode == 'score' and opts.get('oracle_severity'):
+                            # v7.1 diagnostic only (uses labels): the same inflation computed on all true-benign
+                            # flows of the window, to measure what the bias of the trusted proxy costs
+                            benw = (yw == 0) & (kind == 0)
+                            sev = float(np.percentile(sc[benw], cfg['percentile']) / tau_ref) if benw.sum() >= 50 \
+                                else severity_tau(sc, src, dda, cfg, opts) / tau_ref
+                        elif sev_mode == 'score':
                             # threshold inflation: how far the trusted-traffic score percentile has risen
                             # relative to the resolution of the last full fit
                             sev = severity_tau(sc, src, dda, cfg, opts) / tau_ref
@@ -582,6 +635,27 @@ def run_stream(policy, cfg, stream, prep, base_models, base_tau, device, opts=No
                    arate=arate, alarm=int(alarm), tier=int(tier), esc=int(escalated), sev=float(sev), qfrac=qfrac, skip=int(skip), steps=0, wall=0.0,
                    contam=float('nan'), cover_loss=float('nan'), poison_in=float('nan'), nsel=0,
                    cat_n=cat_n.tolist(), cat_tp=cat_tp.tolist(), tau=float(tau))
+        if xlog:
+            # (a) the gate statistic on the trusted proxy vs. the same statistic on all true-benign flows,
+            #     relative to the threshold of the last full fit, every window (not only at alarms)
+            pct = cfg['percentile']
+            C = trusted_proxy_mask(len(sc), src, dda, cfg, opts)
+            benw = (yw == 0) & (kind == 0)
+            rec['sig_proxy'] = float(np.percentile(sc[C], pct) / tau_ref)
+            rec['sig_true'] = float(np.percentile(sc[benw], pct) / tau_ref) if benw.sum() >= 50 else float('nan')
+            rec['proxy_cov'] = float((C & benw).sum() / max(1, benw.sum()))     # share of true-benign flows in P_t
+            rec['proxy_pur'] = float((C & benw).sum() / max(1, C.sum()))        # share of P_t that is truly benign
+            # (b) recall of Stage-I scores at fixed false-positive budgets of 1% and 5%
+            rec['tpr01'], rec['tpr05'] = _tpr_at_fpr(ye.astype(np.int64), sc[ev])
+            # (c) verification windows and their attack share (does a reference absorb an attack?)
+            rec['verif'] = int(verif_now)
+            rec['att_share'] = float(ye.mean()) if len(ye) else 0.0
+            # (d) false alarms on benign hosts: distinct benign sources with a final false alarm, per day
+            se = src[ev]
+            if wday is not None:
+                dd = int(wday[t])
+                day_fp_hosts.setdefault(dd, set()).update(np.unique(se[(pe == 1) & (ye == 0)]).tolist())
+                day_ben_hosts.setdefault(dd, set()).update(np.unique(se[ye == 0]).tolist())
         if tier > 0:
             t0 = time.perf_counter(); steps = 0
             bad = np.zeros(len(src), bool) if opts.get('no_reputation') else dda.bad_mask(src)
@@ -631,10 +705,14 @@ def run_stream(policy, cfg, stream, prep, base_models, base_tau, device, opts=No
                 rep = buf.sample(cfg['replay_k'])
                 if len(rep) > 0:
                     train_X = np.concatenate([recent, rep], 0)
-            if tier >= 3:
-                steps += train_wgan(g, d, train_X, cfg, cfg['adapt_gan_epochs'], device)
-            if tier >= 2:
-                steps += train_encoder(e, g, d, train_X, cfg, cfg['adapt_enc_epochs'], device)
+            if cfg.get('detector', 'fanogan') == 'ae':
+                if tier >= 2:                     # Tier 1 only resets the threshold, as for f-AnoGAN
+                    steps += train_ae(e, g, train_X, cfg, cfg['adapt_enc_epochs'], device, joint=(tier >= 3))
+            else:
+                if tier >= 3:
+                    steps += train_wgan(g, d, train_X, cfg, cfg['adapt_gan_epochs'], device)
+                if tier >= 2:
+                    steps += train_encoder(e, g, d, train_X, cfg, cfg['adapt_enc_epochs'], device)
             tau = recalibrate_tau(models, Xw, recent, src, bad, dda, tau, cfg, device, opts)
             wall = time.perf_counter() - t0
             rec['steps'] = steps; rec['wall'] = wall
@@ -651,4 +729,12 @@ def run_stream(policy, cfg, stream, prep, base_models, base_tau, device, opts=No
                     ref_old = dm.ref_mean        # reference that the response is judged against
                 verify_left = cfg.get('verify_m', 2); post = []
         logs.append(rec)
-    return dict(logs=logs, steps=usteps, wall=utime, n_black=len(dda.blacklist))
+    out = dict(logs=logs, steps=usteps, wall=utime, n_black=len(dda.blacklist))
+    if xlog:
+        out['day_fp_hosts'] = {str(k): len(v) for k, v in day_fp_hosts.items()}
+        out['day_ben_hosts'] = {str(k): len(v) for k, v in day_ben_hosts.items()}
+        # memory footprint of the adaptive state (analytic): model parameters, reservoir, dictionaries
+        out['mem'] = dict(model_bytes=int(sum(p.numel() * p.element_size() for m in models for p in m.parameters())),
+                          reservoir_bytes=int(getattr(buf, 'buf', np.zeros(0)).nbytes),
+                          dict_entries=int(len(dda.safe) + len(dda.block) + len(dda.black) + len(dda.good) + len(dda.blacklist)))
+    return out

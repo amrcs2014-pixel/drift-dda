@@ -1,10 +1,10 @@
 cff-version: 1.2.0
 message: "If you use this code, please cite the paper (citation details will be added on publication)."
-title: "DRIFT-DDA: Severity-Gated, Reputation-Aware Adaptation of Unsupervised Network Intrusion Detection under Natural Drift"
+title: "DRIFT-DDA: Severity-Gated, Reputation-Aware Adaptation of Unsupervised Network Intrusion Detection under Natural Traffic Drift"
 authors:
   - family-names: Abdelhaliem
     given-names: Amr H.
     affiliation: "Department of Cyber Security, Irbid National University, Irbid, Jordan"
-version: "v7"
-date-released: "2026-10-12"
+version: "v7.1"
+date-released: "2026-12-03"
 license: MIT

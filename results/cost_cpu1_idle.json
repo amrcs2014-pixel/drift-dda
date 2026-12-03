@@ -1,0 +1,48 @@
+{
+ "device": "cpu",
+ "threads": 1,
+ "machine": "AMD64",
+ "processor": "Intel64 Family 6 Model 158 Stepping 10, GenuineIntel",
+ "torch": "2.14.0+cu126",
+ "d": 50,
+ "n": 6096,
+ "epochs": 8,
+ "rows": [
+  {
+   "width": 48,
+   "params": 9091,
+   "tier1_s": 0.005538700002944097,
+   "tier2_s": 0.41215770000053453,
+   "tier3_s": 3.4247680000007676,
+   "tier2_steps": 184,
+   "tier3_steps": 1288
+  },
+  {
+   "width": 128,
+   "params": 24131,
+   "tier1_s": 0.007968599999003345,
+   "tier2_s": 0.38537469999937457,
+   "tier3_s": 4.3530128999991575,
+   "tier2_steps": 184,
+   "tier3_steps": 1288
+  },
+  {
+   "width": 512,
+   "params": 358979,
+   "tier1_s": 0.05271609999908833,
+   "tier2_s": 1.2959214000002248,
+   "tier3_s": 11.193911899998056,
+   "tier2_steps": 184,
+   "tier3_steps": 1288
+  },
+  {
+   "width": 1024,
+   "params": 1242179,
+   "tier1_s": 0.16094859999793698,
+   "tier2_s": 3.2220753000001423,
+   "tier3_s": 25.30372360000183,
+   "tier2_steps": 184,
+   "tier3_steps": 1288
+  }
+ ]
+}

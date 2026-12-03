@@ -145,6 +145,67 @@ def prep_ton(every=10):
                 note='NF-ToN-IoT-v3, 1-in-%d systematic sample in start-time order; day 0 = 23 Apr 2019' % every)
     save('ton', X, y, src, dst, cat, t, day, meta)
 
+CIC18 = os.environ.get('DDA_CIC18_ZIP', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'data', 'raw',
+                                                     'NF-CICIDS2018-v3.zip'))
+
+def prep_cic18(every=10):
+    """NF-CICIDS2018-v3 (NetFlow v3, CSE-CIC-IDS2018 testbed, 20.1M flows; v7.1, second held-out
+    trace). Same treatment as NF-ToN-IoT-v3: a 1-in-`every` systematic sample in file order, then sorted by flow
+    start time; signed-log features; protocol one-hot. A profile of the FULL trace (time span, sort order,
+    per-day and per-hour flow and attack counts) is written before any detector sees the data, so that the
+    configuration window can be fixed from it alone."""
+    import zipfile, json as _json
+    zf = zipfile.ZipFile(CIC18)
+    name = [n for n in zf.namelist() if n.endswith('NF-CICIDS2018-v3.csv')][0]
+    parts = []; off = 0; prof_h = {}; t_prev = -np.inf; unsorted = 0
+    meta_cols = {'IPV4_SRC_ADDR': str, 'IPV4_DST_ADDR': str, 'Attack': str}
+    for ch in pd.read_csv(zf.open(name), chunksize=400_000, dtype=meta_cols, low_memory=True):
+        ts = pd.to_numeric(ch['FLOW_START_MILLISECONDS'], errors='coerce').values.astype(np.float64) / 1000.0
+        unsorted += int((np.diff(np.r_[t_prev, ts]) < 0).sum()); t_prev = ts[-1]
+        hr = np.floor(ts / 3600).astype(np.int64); lb = pd.to_numeric(ch['Label'], errors='coerce').fillna(0).values
+        for h, n, a in zip(*np.unique(hr, return_counts=True), np.bincount(np.searchsorted(np.unique(hr), hr), weights=lb)):
+            c = prof_h.setdefault(int(h), [0, 0]); c[0] += int(n); c[1] += int(a)
+        keep = (np.arange(off, off + len(ch)) % every) == 0
+        sub = ch[keep].copy(); off += len(ch); del ch
+        for c in sub.columns:
+            if c not in meta_cols and c not in ('FLOW_START_MILLISECONDS', 'FLOW_END_MILLISECONDS'):
+                sub[c] = pd.to_numeric(sub[c], errors='coerce').astype(np.float32)
+        parts.append(sub)
+        if off % 4_000_000 == 0:
+            print('read', off, flush=True)
+    df = pd.concat(parts, ignore_index=True); del parts
+    df['FLOW_START_MILLISECONDS'] = pd.to_numeric(df['FLOW_START_MILLISECONDS'], errors='coerce')
+    df = df.sort_values('FLOW_START_MILLISECONDS', kind='mergesort').reset_index(drop=True)
+    t = df['FLOW_START_MILLISECONDS'].values.astype(np.float64) / 1000.0
+    day = ((t - 86400 * np.floor(t[0] / 86400)) // 86400).astype(np.int16)
+    y = df['Label'].astype(np.int8).values
+    lab = df['Attack'].astype(str)
+    cat_names = sorted(c for c in lab.unique() if c != 'Benign')
+    cmap = {c: i for i, c in enumerate(cat_names)}
+    cat = np.array([cmap.get(c, -1) for c in lab], np.int16)
+    ips = pd.Index(pd.unique(pd.concat([df['IPV4_SRC_ADDR'], df['IPV4_DST_ADDR']]).astype(str)))
+    src = ips.get_indexer(df['IPV4_SRC_ADDR'].astype(str)).astype(np.int32)
+    dst = ips.get_indexer(df['IPV4_DST_ADDR'].astype(str)).astype(np.int32)
+    drop = ['FLOW_START_MILLISECONDS', 'FLOW_END_MILLISECONDS', 'IPV4_SRC_ADDR', 'L4_SRC_PORT', 'IPV4_DST_ADDR',
+            'L4_DST_PORT', 'PROTOCOL', 'Label', 'Attack']
+    feat = df.drop(columns=drop)
+    names = list(feat.columns)
+    A = np.empty((len(df), len(names)), np.float32)
+    for j, c in enumerate(names):
+        v = pd.to_numeric(feat[c], errors='coerce').values.astype(np.float64)
+        v[~np.isfinite(v)] = 0.0
+        A[:, j] = slog(v)
+    is_oh = [False] * len(names)
+    oh, cols = onehot(df['PROTOCOL'].astype(int).astype(str), ['6', '17', '1'])
+    X = np.concatenate([A, oh], 1); names += ['PROTOCOL=%s' % c for c in cols]; is_oh += [True] * len(cols)
+    meta = dict(features=names, is_onehot=is_oh, cat_names=cat_names, n_ips=len(ips), sample_every=every,
+                note='NF-CICIDS2018-v3, 1-in-%d systematic sample in file order, sorted by flow start time' % every)
+    save('cic18', X, y, src, dst, cat, t, day, meta)
+    prof = dict(n_rows=off, unsorted_steps_in_file=unsorted, t_min=float(t[0]), t_max=float(t[-1]),
+                hours={str(h): v for h, v in sorted(prof_h.items())})
+    _json.dump(prof, open(os.path.join(OUT, 'cic18', 'profile_full.json'), 'w'), indent=0)
+    print('rows', off, 'kept', len(df), 'unsorted steps', unsorted, flush=True)
+
 if __name__ == '__main__':
     for w in sys.argv[1:]:
-        {'unsw': prep_unsw, 'cic': prep_cic, 'ton': prep_ton}[w]()
+        {'unsw': prep_unsw, 'cic': prep_cic, 'ton': prep_ton, 'cic18': prep_cic18}[w]()

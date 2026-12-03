@@ -2,6 +2,10 @@ __pycache__/
 *.pyc
 data/
 results/raw/
+results/raw_r1/
+results/raw_r1_timing/
+results/figures_r1/
+results/*.tmp
 results/models/
 results/errors.log
 results/queue.*

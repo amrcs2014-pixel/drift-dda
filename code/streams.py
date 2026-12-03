@@ -33,7 +33,27 @@ SYN_DEFAULT = dict(
     novel_at=None, novel_share=0.5, novel_sep=0.55,
     rotation=0.0,
     poison=None,       # dict(t0, t1, rate, target)  -> poison flows ramp from benign toward attack `target`
+    realism=None,      # v7.1: dict(mix, k, n_discrete, n_binary) -> correlated, heavy-tailed, mixed-type features
 )
+
+
+def realism_transform(c, seed, d):
+    """v7.1: map the Gaussian feature space to correlated, heavy-tailed and partly discrete features,
+    closer to flow statistics. A fixed random mixing correlates the features, sinh(k z)/k gives exponential
+    (heavy) tails and skew, the first n_discrete features are rounded to integers (count-like) and the next
+    n_binary are thresholded at 0 (flag-like). Applied identically to the configuration window and the stream,
+    so drift in the latent Gaussian space becomes drift in the transformed space."""
+    R = c['realism']
+    rr = np.random.RandomState(6000 + 17 * seed)
+    mix = np.eye(d) + R.get('mix', 0.5) * rr.randn(d, d) / np.sqrt(d)
+    k = R.get('k', 2.5); nd = R.get('n_discrete', 4); nb = R.get('n_binary', 2)
+    def f(Z):
+        Z = Z @ mix.T
+        Z = np.sinh(k * Z) / k
+        Z[..., :nd] = np.round(Z[..., :nd])
+        Z[..., nd:nd + nb] = (Z[..., nd:nd + nb] > 0)
+        return Z.astype(np.float32)
+    return f
 
 
 class SynthStream(_Windows):
@@ -98,6 +118,9 @@ class SynthStream(_Windows):
         ck = r_cfg.randint(K, size=nc); ca = r_cfg.randint(A, size=nc)
         cX = means[ck] + r_cfg.randn(nc, d) * sig
         cX[cy == 1] = am[ca[cy == 1]] + r_cfg.randn(int(cy.sum()), d) * asig[ca[cy == 1]][:, None]
+        real_f = realism_transform(c, seed, d) if c.get('realism') else None
+        if real_f is not None:
+            cX = real_f(cX)
         self.config_X = cX.astype(np.float32); self.config_y = cy
         # ---- stream
         b_ips = np.arange(c['n_benign_ips']); a_ips = 10_000_000 + np.arange(c['n_attacker_ips'])
@@ -147,6 +170,8 @@ class SynthStream(_Windows):
                 if t >= P['t1']:   # the poisoned-for attack then comes from fresh addresses
                     ti = np.where(CAT[t] == tgt)[0]
                     S[t, ti] = fresh + np.arange(len(ti)); fresh += len(ti)
+        if real_f is not None:
+            X = real_f(X)
         self.X, self.Y, self.S, self.D, self.KIND, self.CAT = X, Y, S, D, KIND, CAT
         self.n_windows = nw
         self.drift_points = dp
@@ -169,6 +194,10 @@ REAL_SPEC = {
     'unsw':  dict(config_until_h=2.2, test_from_h=2.2, contam_from='config'),
     'cic17': dict(config_days=[0], contam_days=[1], test_days=[2, 3, 4]),
     'ton':   dict(contam_until_h=15.0, config_until_h=27.0),     # hours after midnight of 23 Apr 2019 (UTC)
+    # v7.1 second held-out trace, rule fixed from the full-trace profile (time span, hourly attack share) before
+    # any detector was run: configure on the benign flows of the first capture day (14 Feb 2018) plus 1% attack
+    # flows of that day, as for CICIDS2017; test on the remaining nine capture days (15 Feb - 2 Mar 2018)
+    'cic18': dict(config_days=[0], contam_days=[0], test_from_day=1),
 }
 
 # Connection identifiers are never model inputs (like addresses, ports and timestamps): TCP initial sequence
@@ -184,8 +213,9 @@ def load_cache(name):
     meta = json.load(open(os.path.join(d, 'meta.json')))
     return arr, meta
 
-def real_split(name, config_size, seed):
-    """Indices of the configuration sample (benign + 1% attacks) and the contiguous test range."""
+def real_split(name, config_size, seed, config_contam=0.01):
+    """Indices of the configuration sample (benign + `config_contam` attacks, 1% by default) and the contiguous
+    test range."""
     arr, meta = load_cache(name)
     y = np.asarray(arr['y']); t = np.asarray(arr['t']); day = np.asarray(arr['day'])
     rng = np.random.RandomState(5000 + seed)
@@ -202,20 +232,25 @@ def real_split(name, config_size, seed):
         ben = np.where((t >= a) & (t < b) & (y == 0))[0]
         att = np.where((t < a) & (y == 1))[0]
         test = np.where(t >= c)[0]
+    elif name == 'cic18':
+        sp = REAL_SPEC['cic18']
+        ben = np.where(np.isin(day, sp['config_days']) & (y == 0))[0]
+        att = np.where(np.isin(day, sp['contam_days']) & (y == 1))[0]
+        test = np.where(day >= sp['test_from_day'])[0]
     else:
         sp = REAL_SPEC['cic17']
         ben = np.where(np.isin(day, sp['config_days']) & (y == 0))[0]
         att = np.where(np.isin(day, sp['contam_days']) & (y == 1))[0]
         test = np.where(np.isin(day, sp['test_days']))[0]
-    n_att = int(round(0.01 * config_size))
+    n_att = int(round(config_contam * config_size))
     ci = np.concatenate([rng.choice(ben, config_size - n_att, replace=False), rng.choice(att, n_att, replace=False)])
     rng.shuffle(ci)
     return arr, meta, np.sort(ci), int(test[0]), int(test[-1]) + 1
 
 
 class RealStream(_Windows):
-    def __init__(self, name, window_size, seed, rotation=0.0, max_windows=None, config_size=10000):
-        arr, meta, ci, lo, hi = real_split(name, config_size, seed)
+    def __init__(self, name, window_size, seed, rotation=0.0, max_windows=None, config_size=10000, config_contam=0.01):
+        arr, meta, ci, lo, hi = real_split(name, config_size, seed, config_contam)
         self.meta = meta; self.name = name
         self.cols = feature_cols(meta)
         self.config_X = np.asarray(arr['X'][ci], np.float32)[:, self.cols]; self.config_y = np.asarray(arr['y'][ci])

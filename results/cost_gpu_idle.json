@@ -1,0 +1,49 @@
+{
+ "device": "cuda",
+ "threads": 1,
+ "machine": "AMD64",
+ "processor": "Intel64 Family 6 Model 158 Stepping 10, GenuineIntel",
+ "torch": "2.14.0+cu126",
+ "d": 50,
+ "n": 6096,
+ "epochs": 8,
+ "rows": [
+  {
+   "width": 48,
+   "params": 9091,
+   "tier1_s": 0.0036421000004338566,
+   "tier2_s": 0.5544336000020849,
+   "tier3_s": 7.629589500000293,
+   "tier2_steps": 184,
+   "tier3_steps": 1288
+  },
+  {
+   "width": 128,
+   "params": 24131,
+   "tier1_s": 0.003425200000492623,
+   "tier2_s": 0.708061400000588,
+   "tier3_s": 7.481775899999775,
+   "tier2_steps": 184,
+   "tier3_steps": 1288
+  },
+  {
+   "width": 512,
+   "params": 358979,
+   "tier1_s": 0.010262700001476333,
+   "tier2_s": 0.6318199000015738,
+   "tier3_s": 7.545343599998887,
+   "tier2_steps": 184,
+   "tier3_steps": 1288
+  },
+  {
+   "width": 1024,
+   "params": 1242179,
+   "tier1_s": 0.021289899999828776,
+   "tier2_s": 0.6147238000012294,
+   "tier3_s": 7.4745117999991635,
+   "tier2_steps": 184,
+   "tier3_steps": 1288
+  }
+ ],
+ "gpu": "NVIDIA GeForce GTX 1060"
+}

@@ -16,8 +16,10 @@ MODELS = os.path.join(RES, 'models')
 def _h(obj):
     return hashlib.md5(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:10]
 
+RAW = os.environ.get('DDA_RAW', os.path.join(RES, 'raw'))     # v7.1 runs go to results/raw_r1
+
 def out_path(job):
-    return os.path.join(RES, 'raw', job['exp'], '%s__s%d.json' % (job['tag'], job['seed']))
+    return os.path.join(RAW, job['exp'], '%s__s%d.json' % (job['tag'], job['seed']))
 
 def build_stream(data, seed):
     from streams import SynthStream, RealStream, InjectedStream
@@ -26,7 +28,7 @@ def build_stream(data, seed):
         return SynthStream(data['spec'], seed)
     if k == 'real':
         return RealStream(data['name'], data.get('window', 4096), seed, rotation=data.get('rotation', 0.0),
-                          max_windows=data.get('max_windows'))
+                          max_windows=data.get('max_windows'), config_contam=data.get('config_contam', 0.01))
     if k == 'inj':
         return InjectedStream(seed, **data.get('spec', {}))
     raise ValueError(k)
@@ -37,17 +39,28 @@ def model_family(data):
         sp = data['spec']
         keys = ['difficulty', 'sep_lo', 'sep_hi', 'attack_sigma', 'n_features', 'n_benign_clusters', 'n_attack_types',
                 'benign_sigma', 'config_size', 'config_contam']
-        return 'syn_' + _h({k: sp.get(k) for k in keys})
+        key = {k: sp.get(k) for k in keys}
+        if sp.get('realism'):                       # v7.1: heavy-tailed / mixed-type synthetic streams
+            key['realism'] = sp['realism']
+        return 'syn_' + _h(key)
     if data['kind'] == 'real':
-        return 'real_%s_noid' % data['name']      # _noid: identifier fields removed (streams.IDENTIFIERS)
+        cc = data.get('config_contam', 0.01)
+        return 'real_%s_noid' % data['name'] + ('' if cc == 0.01 else '_cc%g' % cc)   # _noid: identifiers removed
     return 'real_unsw_noid'      # injected stream shares the UNSW configuration split
 
 MODEL_KEYS = ['latent_dim', 'hidden', 'lr', 'batch', 'n_critic', 'gp_lambda', 'alpha', 'wgan_epochs', 'enc_epochs', 'percentile']
 
+def model_key(cfg):
+    """Cache key of the configured detector; the detector family enters only when it is not the default."""
+    k = {x: cfg[x] for x in MODEL_KEYS}
+    if cfg.get('detector', 'fanogan') != 'fanogan':
+        k['detector'] = cfg['detector']; k['ae_epochs'] = cfg.get('ae_epochs')
+    return k
+
 def get_base(stream, data, seed, cfg):
     from core import configure, make_models
     os.makedirs(MODELS, exist_ok=True)
-    p = os.path.join(MODELS, '%s_s%d_%s.pt' % (model_family(data), seed, _h({k: cfg[k] for k in MODEL_KEYS})))
+    p = os.path.join(MODELS, '%s_s%d_%s.pt' % (model_family(data), seed, _h(model_key(cfg))))
     if os.path.exists(p):
         try:
             ck = torch.load(p, map_location='cpu', weights_only=False)
@@ -66,10 +79,17 @@ def get_base(stream, data, seed, cfg):
 
 LOG_KEYS = ['tp', 'fp', 'fn', 'tn', 'tp1', 'fp1', 'auroc', 'auprc', 'arate', 'alarm', 'tier', 'esc', 'sev', 'qfrac', 'skip', 'steps',
             'wall', 'contam', 'cover_loss', 'poison_in', 'nsel', 'tau']
+XLOG_KEYS = ['sig_proxy', 'sig_true', 'proxy_cov', 'proxy_pur', 'tpr01', 'tpr05', 'verif', 'att_share']
 
 def compact(r, stream):
     L = r['logs']
     out = {k: [x[k] for x in L] for k in LOG_KEYS}
+    for k in XLOG_KEYS:
+        if L and k in L[0]:
+            out[k] = [x[k] for x in L]
+    for k in ('day_fp_hosts', 'day_ben_hosts', 'mem'):
+        if k in r:
+            out[k] = r[k]
     out['cat_n'] = np.array([x['cat_n'] for x in L]).sum(0).tolist()
     out['cat_tp_w'] = [x['cat_tp'] for x in L]
     out['cat_n_w'] = [x['cat_n'] for x in L]
@@ -102,7 +122,11 @@ def run_group(group):
         for j in todo:
             cfg = dict(j['cfg']); cfg['n_cat'] = getattr(stream, 'n_cat', 16)
             t0 = time.time()
-            r = run_stream(j['policy'], cfg, stream, prep, models, tau, 'cpu', opts=j.get('opts', {}), seed=j['seed'])
+            if j['policy'] in ('iforestasd', 'hst'):           # v7.1 external label-free baselines
+                from ext_baselines import run_ext
+                r = run_ext(j['policy'], cfg, stream, prep, j['seed'], j.get('opts', {}))
+            else:
+                r = run_stream(j['policy'], cfg, stream, prep, models, tau, 'cpu', opts=j.get('opts', {}), seed=j['seed'])
             out = compact(r, stream)
             out['job'] = {k: j[k] for k in ['exp', 'tag', 'seed', 'policy', 'opts', 'data']}
             out['cfg'] = {k: v for k, v in cfg.items() if not isinstance(v, (list, dict))}
@@ -121,7 +145,7 @@ def run_group(group):
 def group_jobs(jobs):
     groups = {}
     for j in jobs:
-        key = (json.dumps(j['data'], sort_keys=True), j['seed'], _h({k: j['cfg'][k] for k in MODEL_KEYS}))
+        key = (json.dumps(j['data'], sort_keys=True), j['seed'], _h(model_key(j['cfg'])))
         groups.setdefault(key, []).append(j)
     # real-data groups first (longest), then synthetic
     return sorted(groups.values(), key=lambda g: 0 if g[0]['data']['kind'] == 'real' else 1)
